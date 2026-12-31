@@ -20,6 +20,9 @@ class OrganizationEntity {
     @Column(nullable = false)
     private String name;
 
+    @Column(nullable = false)
+    private boolean active = true;
+
     protected OrganizationEntity() {
     }
 

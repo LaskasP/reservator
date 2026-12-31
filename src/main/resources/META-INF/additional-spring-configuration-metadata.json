@@ -1,6 +1,12 @@
 {
     "properties": [
         {
+            "name": "reservator.idempotency.retention",
+            "type": "java.time.Duration",
+            "defaultValue": "24h",
+            "description": "Positive duration for retaining command replay results."
+        },
+        {
             "name": "api.title",
             "type": "java.lang.String",
             "description": "The title of the OpenAPI specification."

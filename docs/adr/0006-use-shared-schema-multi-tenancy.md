@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-06-21
+- Customer scope resolution clarified by [ADR-0007](0007-resolve-customer-organization-scope.md).
 
 ## Context
 

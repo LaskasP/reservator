@@ -4,7 +4,7 @@ import org.springframework.http.HttpStatus;
 
 public class ResourceNotFoundException extends ApiException {
 
-    public ResourceNotFoundException(ErrorCodeEnum errorCode, String detail) {
+    public ResourceNotFoundException(ErrorCode errorCode, String detail) {
         super(HttpStatus.NOT_FOUND, errorCode, detail);
     }
 }

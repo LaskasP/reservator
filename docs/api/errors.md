@@ -63,7 +63,7 @@ This table is the canonical target registry. Add a code here before exposing it.
 | `MALFORMED_REQUEST` | 400 | Correct request encoding or syntax. |
 | `UNAUTHENTICATED` | 401 | Obtain or refresh authentication. |
 | `FORBIDDEN` | 403 | Caller lacks the required role. |
-| `RESOURCE_NOT_FOUND` | 404 | ID is absent or outside caller's organization scope. |
+| `RESOURCE_NOT_FOUND` | 404 | ID is absent, outside the caller's organization scope, or the requested sport code is unknown. |
 | `SLOT_UNAVAILABLE` | 409 | Refresh availability and choose another option. |
 | `INVALID_RESERVATION_STATE` | 409 | Refresh reservation state; requested transition is not allowed. |
 | `HOLD_LIMIT_EXCEEDED` | 409 | Complete, cancel, or wait for the existing hold to expire. |
@@ -72,6 +72,7 @@ This table is the canonical target registry. Add a code here before exposing it.
 | `RESOURCE_BLOCK_CONFLICT` | 409 | Privileged caller resolves returned reservation IDs, then retries. |
 | `VENUE_TIME_ZONE_CHANGE_BLOCKED` | 409 | Deactivate venue and resolve future activity. |
 | `VALIDATION_FAILED` | 422 | Correct listed field violations. |
+| `RESOURCE_CONFIGURATION_INCOMPLETE` | 422 | Configure organization booking policy, a resource schedule, and at least one active resource-sport configuration before activation. |
 | `BOOKING_IN_PAST` | 422 | Choose a future start. |
 | `OUTSIDE_OPERATING_HOURS` | 422 | Choose a returned availability option. |
 | `DURATION_NOT_ALLOWED` | 422 | Choose an allowed duration. |
@@ -84,7 +85,7 @@ This table is the canonical target registry. Add a code here before exposing it.
 ## Role-sensitive details
 
 - Customer conflicts never reveal another reservation's ID, status, owner, or creation time.
-- Privileged block commands may include conflicting reservation IDs.
+- Privileged block conflicts include `conflictingReservationIds`, a list of reservation UUIDs. No customer-facing conflict includes this field.
 - Cross-organization IDs return the same `404` shape as absent IDs.
 - Unexpected failures never expose stack traces, SQL, exception class names, tokens, or internal secrets.
 

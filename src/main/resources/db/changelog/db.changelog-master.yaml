@@ -1,9 +1,39 @@
 databaseChangeLog:
   - include:
-      file: db/changelog/001-create-vendor-table.sql
+      file: db/changelog/001-create-identity-tables.sql
   - include:
-      file: db/changelog/002-create-schedule-tables.sql
+      file: db/changelog/002-create-organization-tables.sql
   - include:
-      file: db/changelog/003-create-court-table.sql
+      file: db/changelog/003-create-venue-table.sql
   - include:
-      file: db/changelog/004-create-reservation-table.sql
+      file: db/changelog/004-create-idempotency-table.sql
+  - include:
+      file: db/changelog/005-create-audit-table.sql
+  - include:
+      file: db/changelog/006-create-bookable-resource-table.sql
+  - include:
+      file: db/changelog/007-create-booking-policy-table.sql
+  - include:
+      file: db/changelog/008-create-schedule-template-tables.sql
+  - include:
+      file: db/changelog/009-create-resource-schedule-assignment-table.sql
+  - include:
+      file: db/changelog/010-create-sport-and-resource-sport-tables.sql
+  - include:
+      file: db/changelog/011-add-organization-activity.sql
+  - include:
+      file: db/changelog/012-add-sport-schedule-template.sql
+  - include:
+      file: db/changelog/013-booking-idempotency.sql
+  - include:
+      file: db/changelog/014-reservations.sql
+  - include:
+      file: db/changelog/015-physical-blocks.sql
+  - include:
+      file: db/changelog/016-preserve-activation-results.sql
+  - include:
+      file: db/changelog/017-schedule-overrides.sql
+  - include:
+      file: db/changelog/018-attendance-note.sql
+  - include:
+      file: db/changelog/019-full-audit-snapshots.sql

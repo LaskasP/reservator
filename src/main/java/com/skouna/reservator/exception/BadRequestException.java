@@ -4,7 +4,7 @@ import org.springframework.http.HttpStatus;
 
 public class BadRequestException extends ApiException {
 
-    public BadRequestException(ErrorCodeEnum errorCode, String detail) {
+    public BadRequestException(ErrorCode errorCode, String detail) {
         super(HttpStatus.BAD_REQUEST, errorCode, detail);
     }
 }

@@ -26,6 +26,7 @@ Reservation owns recurring schedules, dated overrides, resource-sport restrictio
 - `VenueBlock` represents physical unavailability across every resource in one venue.
 - Staff may create resource blocks; only admins create venue-wide blocks.
 - Block creation is rejected when active reservations overlap it.
+- A venue block applies to resources created or activated during its interval. Include inactive resources with existing bookings when checking conflicts. [Write protocol](../adr/0008-coordinate-reservation-writes.md)
 - Privileged errors return conflicting reservation IDs; customer errors never expose them.
 
 ## Time model
@@ -44,6 +45,8 @@ Reservation owns recurring schedules, dated overrides, resource-sport restrictio
 - Repeated local starts during a fall-back overlap become two distinct options with different offsets.
 - A hold submits the exact offset returned by availability.
 
+For example, a Tuesday 23:40–01:10 window with a 30-minute grid offers Wednesday starts at 00:10 and 00:40 when the duration and buffer fit. In New York on 2027-11-07, `01:30-04:00` and `01:30-05:00` are one elapsed hour apart. Each option has its own valid durations.
+
 ## Resource-sport configuration
 
 Each active configuration defines:
@@ -56,6 +59,21 @@ Each active configuration defines:
 - optional dated sport overrides
 
 The customer books the whole physical resource. A booking blocks every sport on it. Buffers extend the blocking interval but not the customer-visible booked duration.
+
+### Implemented in slice 2
+
+- Organization admins can create a named weekly schedule template containing venue-local `dayOfWeek`, `startTime`, `endTime`, and `endDayOffset` values.
+- Template creation rejects invalid or overlapping half-open windows. Overnight values are stored now; split/overnight/DST availability expansion remains slice 4.
+- A reservation-owned assignment links one recurring template to a resource by organization-scoped IDs.
+- An admin can enable the platform-managed `padel` Sport with positive, unique allowed durations, a positive start interval, and a non-negative post-booking buffer.
+- Resource activation requires organization booking policy, a resource schedule assignment, and at least one active resource-sport configuration.
+- The eligibility query excludes inactive resources and resources at inactive venues.
+
+### Implemented in slices 3 and 4
+
+The customer query uses the venue's current organization, time zone and booking policy. It generates starts at the configured interval from each resource window's opening. A sport restriction narrows this grid. Both the duration and buffer must fit. Minute durations are elapsed time, including on days with clock changes. The response groups starts by their local start date, including spillover from the previous day.
+
+The earliest start is the current instant plus minimum notice. The last permissible date is today in the venue zone plus the maximum advance days, inclusive. For example, an Athens window from 08:00 to 10:15 with a 30-minute grid, 60 and 90 minute durations and a 15-minute buffer permits both durations at 08:30 and only 60 at 09:00.
 
 ## Effective availability algorithm
 
@@ -74,9 +92,9 @@ Customer responses contain available options only; they do not reveal why anothe
 
 ## Availability query
 
-The external discovery flow selects a venue using client location outside reservation. Reservation then accepts a bounded venue-level query filtered by sport and local date range. The target maximum range is 14 days per request.
+The external discovery flow selects a venue using client location outside reservation. Reservation accepts a venue-level query filtered by sport and a maximum of 14 inclusive local dates.
 
-Conceptual response:
+Example response for a single option:
 
 ```json
 {
@@ -96,7 +114,7 @@ Conceptual response:
 }
 ```
 
-Availability is advisory. Hold creation revalidates under a database resource lock.
+Availability is advisory. Browsing and hold creation share the same schedule calculation. Hold creation reloads facts under a database resource lock. Compute the blocking interval as `[startsAt, endsAt + buffer)` and preserve that end when configuration changes. Adjacent intervals may touch.
 
 ## Hold input
 
@@ -110,3 +128,11 @@ Availability is advisory. Hold creation revalidates under a database resource lo
 ```
 
 The server validates duration and offset and computes `endsAt`.
+
+## Physical closures and dated hours
+
+Resource blocks cover every sport. Venue blocks also cover resources added later. Authorized operators provide exact offset-bearing endpoints and a private reason. A block touching an existing blocking end is allowed. A block intersecting play or its buffer fails with `RESOURCE_BLOCK_CONFLICT` and the affected reservation IDs. The rejected attempt is audited.
+
+Admins replace all windows for one local date and scope. Empty windows close the date. A resource-sport replacement restricts that sport within the resource's hours. An explicit next-day closure also cuts off overnight hours at midnight. Without a replacement, weekly hours apply.
+
+Preview evaluates the replacement and rolls it back. Apply takes the same resource lock as a hold and calculates warnings again using the original occupied intervals, including buffers. A schedule change leaves existing holds and confirmations intact. See [the HTTP examples](../api/http-api-contract.md#organization-operations).

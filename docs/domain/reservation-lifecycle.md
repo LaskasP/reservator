@@ -42,6 +42,12 @@ stateDiagram-v2
 | Cancel | active status | `CANCELLED` | Owner before cutoff, Staff/Admin at any time | Privileged post-start corrections require a reason; refund consequences remain outside reservation. |
 | Direct booking | none | `CONFIRMED` | Staff/Admin | May target a user or guest; no hold or approval. |
 
+## Concurrent commands
+
+A reservation keeps the same row from the first hold through the final transition. New holds lock a guard row for the customer and organization, even across different venues and resources. Two simultaneous requests using different keys for different resources in one organization yield one hold and one `409 HOLD_LIMIT_EXCEEDED`. Across organizations each request may succeed.
+
+The physical resource lock protects occupancy across all sports. After waiting, read the current state and evaluate deadlines using a single decision time. At the exact expiry instant the hold is free and completion fails. Delayed cleanup must never overwrite a committed transition. [Write protocol](../adr/0008-coordinate-reservation-writes.md)
+
 ## Reservation ownership
 
 Reservations store:
@@ -65,8 +71,11 @@ Organization policies apply to new holds. Store derived outcomes on each reserva
 - `approvalDeadline`
 - `cancellationDeadline`
 - venue zone ID used at creation
+- blocking end instant including the post-booking buffer in effect at creation
 
 Later policy changes are not retroactive.
+
+Completion under manual approval uses the timeout captured at hold creation. The deadline is the earlier of completion plus timeout or one second before play. If no approval window remains, completion fails. At the deadline the customer sees REJECTED and cleanup records `APPROVAL_TIMEOUT`. At the exact customer cancellation cutoff, only staff can cancel.
 
 ## Expiration
 
@@ -81,7 +90,7 @@ Use an injectable clock in application code and deterministic clocks in tests. P
 
 ## Cancellation and rejection reasons
 
-Platform-defined reason codes are stable strings stored with the transition. Staff rejection/cancellation requires a reason code; notes are optional and privileged by default. Reason codes are not organization-configurable.
+Staff rejection and cancellation accept `CUSTOMER_REQUEST`, `VENUE_CLOSED`, `MAINTENANCE` or `OTHER`. An optional private note is limited to 1,000 characters. The transition stores both values.
 
 ## Transition history
 
@@ -106,4 +115,4 @@ Attendance is independent of lifecycle status:
 - `ATTENDED`
 - `NO_SHOW`
 
-After `endsAt`, staff/admins can record or correct attendance with a reason. Corrections are audited. Customer ratings and self-reported attendance are not in the MVP.
+At or after `endsAt`, staff and admins can record ATTENDED or NO_SHOW for a confirmed reservation. A correction requires a reason. The reservation stays CONFIRMED. Customers can see the outcome and staff can find past UNRECORDED visits using [operational filters](../api/http-api-contract.md#pagination-and-filtering).

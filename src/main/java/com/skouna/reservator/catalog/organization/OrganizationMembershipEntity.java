@@ -47,4 +47,12 @@ class OrganizationMembershipEntity {
         this.userId = userId;
         this.role = role;
     }
+
+    UUID getOrganizationId() {
+        return organizationId;
+    }
+
+    OrganizationRole getRole() {
+        return role;
+    }
 }

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-06-21
+- Extended by [ADR-0008](0008-coordinate-reservation-writes.md) for customer limits, venue-wide operations and lock ordering.
 
 ## Context
 

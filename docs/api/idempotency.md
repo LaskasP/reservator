@@ -12,7 +12,7 @@ Every non-idempotent `POST` command requires:
 Idempotency-Key: <client-generated UUID>
 ```
 
-This includes hold creation, checkout completion, staff direct booking, resource/venue block creation, approval, rejection, cancellation, and attendance commands.
+This includes venue creation, hold creation, checkout completion, staff direct booking, resource/venue block creation, approval, rejection, cancellation, and attendance commands.
 
 ## Behavior
 
@@ -23,6 +23,12 @@ This includes hold creation, checkout completion, staff direct booking, resource
 - Authentication, authorization, and domain overlap rules still apply.
 
 Scope keys by authenticated actor, organization, operation, and key value. Store a canonical request fingerprint and original result in a separate idempotency table; a single column on `reservation` is insufficient.
+
+Slice 1 implements this contract for venue creation. An identical retry returns the original venue with `201`; concurrent identical requests converge on that same venue; a changed payload returns `409 IDEMPOTENCY_KEY_REUSED`.
+
+Venue and resource creation replays reconstruct their original responses from stored IDs and verified requests. Templates are immutable. Resource activation stores a complete snapshot so a later venue or resource deactivation cannot change a retry. The PostgreSQL upgrade converts older activation IDs to snapshots using venue activity at migration time, before the first release supporting activity changes. Booking-policy configuration, schedule assignment and resource-sport configuration use idempotent `PUT` replacements.
+
+Lifecycle commands, physical blocks, attendance and time-zone corrections save a result snapshot in the same transaction as the change. Replaying a hold after confirmation or expiry returns the original HELD result and deadline. Check authorization before replay and replay before mutable state preconditions. Staff membership and dated overrides are idempotent replacements.
 
 ## Transaction and concurrency
 
@@ -36,4 +42,4 @@ Retain records for a configurable 24-hour MVP window:
 reservator.idempotency.retention=24h
 ```
 
-Bind it to a typed, positive `Duration`, document it in configuration metadata, allow environment override, and clean expired records in the background. Future external callbacks may define a longer policy.
+Set `RESERVATOR_IDEMPOTENCY_RETENTION` to override the positive duration. An expired key can be reused immediately. An hourly cleanup removes old records in the background.

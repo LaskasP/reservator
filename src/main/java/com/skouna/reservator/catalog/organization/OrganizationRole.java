@@ -1,6 +1,6 @@
 package com.skouna.reservator.catalog.organization;
 
-enum OrganizationRole {
+public enum OrganizationRole {
     STAFF,
     ADMIN
 }
