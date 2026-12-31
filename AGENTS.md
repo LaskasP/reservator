@@ -40,7 +40,7 @@
 - Start at `docs/index.md` before changing domain behavior.
 - Use the canonical terms in `docs/glossary.md` in code, tests, OpenAPI, and documentation.
 - `docs/domain/` defines target MVP behavior; `docs/adr/` records why consequential decisions were made.
-- `docs/roadmap/mvp-vertical-slices.md` distinguishes planned behavior from implemented behavior.
+- [GitHub Issues](https://github.com/LaskasP/reservator/issues) is the sole tracker for planned work, dependencies, and implementation status. Use tests and OpenAPI to verify runtime behavior.
 - Register every public API error code in `docs/api/errors.md` before using it.
 - Update the relevant domain document and ADR when a decision changes.
 

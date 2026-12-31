@@ -2,13 +2,13 @@
 
 Reservator is a Spring Boot modular monolith for organization-scoped sports
 reservations. The target modules are `identity`, `catalog`, and `reservation`.
-Only slices marked implemented in
-[the MVP roadmap](docs/roadmap/mvp-vertical-slices.md) are available at runtime.
+Track delivery and follow-up work in [GitHub Issues](https://github.com/LaskasP/reservator/issues).
 
-The implemented runtime currently covers internal organization/admin provisioning,
-venue creation/read, and the complete admin setup path from an inactive bookable
-resource through policy, recurring schedule, global-Sport configuration, and
-explicit activation. Weekly customer availability is the next planned slice.
+Admins configure venues, resources, sports, booking policies and operating hours.
+Customers browse availability and hold, complete or cancel a reservation.
+Staff manage direct bookings, approval decisions, closures and attendance.
+See the [project catch-up](docs/project-catch-up.md) and
+[architecture guide](docs/architecture.md).
 
 ## Requirements
 
@@ -28,7 +28,7 @@ The Gradle wrapper is included; a separate Gradle installation is not required.
 ./gradlew test
 ```
 
-Fast behavior tests use H2. PostgreSQL migration tests use Testcontainers and
+Fast behavior tests use H2. PostgreSQL migration and concurrency tests use Testcontainers and
 are skipped when Docker is unavailable.
 
 ## Local PostgreSQL

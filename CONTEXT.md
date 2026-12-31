@@ -8,7 +8,6 @@ Reservator is a modular-monolith reservation application whose target MVP suppor
 - Use `docs/glossary.md` for canonical vocabulary.
 - Read the relevant behavioral contract under `docs/domain/`.
 - Read relevant accepted decisions under `docs/adr/`.
-- Use `docs/roadmap/mvp-vertical-slices.md` to distinguish target behavior from implemented behavior.
-- Use `docs/roadmap/future-backlog.md` for explicitly deferred work.
+- Use [GitHub Issues](https://github.com/LaskasP/reservator/issues) for planned, completed, and deferred work.
 
 The target modules are `identity`, `catalog`, and `reservation`. The current code predates parts of the accepted target design, so do not silently treat a wiki decision as already implemented.

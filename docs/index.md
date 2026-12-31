@@ -2,9 +2,11 @@
 
 ## Status
 
-This wiki describes the **accepted target MVP design** from the product and architecture interview completed on 2026-06-21. The existing code predates parts of this design. Until a vertical slice is implemented, tests and OpenAPI describe current runtime behavior while these documents describe the intended contract.
+This wiki records the accepted MVP design. Tests and OpenAPI describe current runtime behavior. Delivery status and future work are tracked in [GitHub Issues](https://github.com/LaskasP/reservator/issues).
 
 ## Reading order
+
+For a quick handoff, start with the [project catch-up](project-catch-up.md). For module ownership and a walkthrough of an admin write, see the [architecture guide](architecture.md).
 
 1. [Glossary](glossary.md)
 2. [Domain model and boundaries](domain/domain-model.md)
@@ -14,8 +16,9 @@ This wiki describes the **accepted target MVP design** from the product and arch
 6. [HTTP API contract](api/http-api-contract.md)
 7. [Error contract](api/errors.md)
 8. [Idempotency](api/idempotency.md)
-9. [MVP vertical slices](roadmap/mvp-vertical-slices.md)
-10. [Future backlog](roadmap/future-backlog.md)
+9. [GitHub Issues](https://github.com/LaskasP/reservator/issues)
+10. [Deferred work](https://github.com/LaskasP/reservator/issues/15)
+11. [Reservation engine MVP PRD](reservation-engine-prd.md)
 
 ## Architecture decisions
 
@@ -25,6 +28,12 @@ This wiki describes the **accepted target MVP design** from the product and arch
 - [ADR-0004: Use venue time zones and UTC instants](adr/0004-use-venue-time-zones-and-utc-instants.md)
 - [ADR-0005: Serialize booking writes with resource-row locks](adr/0005-use-resource-row-locks.md)
 - [ADR-0006: Use shared-schema multi-tenancy](adr/0006-use-shared-schema-multi-tenancy.md)
+- [ADR-0007: Resolve organization scope at customer entry points](adr/0007-resolve-customer-organization-scope.md)
+- [ADR-0008: Coordinate reservation writes by the rules they protect](adr/0008-coordinate-reservation-writes.md)
+
+## Documentation maintenance
+
+- [Documentation file guide](documentation-file-guide.md) explains every Markdown file's consumer, value, update trigger, and retention status.
 
 ## MVP in one paragraph
 
