@@ -57,8 +57,9 @@ public class AvailabilityService {
         var zone = ZoneId.of(venue.orElseThrow().timeZone());
         var now = clock.instant();
         var earliest = now.plus(policy.orElseThrow().minimumNoticeMinutes(), ChronoUnit.MINUTES);
+        var earliestDate = earliest.atZone(zone).toLocalDate();
         var lastDate = now.atZone(zone).toLocalDate().plusDays(policy.orElseThrow().maximumAdvanceDays());
-        if (from.isAfter(lastDate) || to.isBefore(earliest.atZone(zone).toLocalDate())) {
+        if (from.isAfter(lastDate) || to.isBefore(earliestDate)) {
             return empty;
         }
         var options = new ArrayList<VenueAvailability.Resource>();
@@ -71,23 +72,18 @@ public class AvailabilityService {
             var occupied = calendar.occupied(organizationId, venueId, resource.id(), now.atOffset(java.time.ZoneOffset.UTC),
                     from.atStartOfDay(zone).toOffsetDateTime(), to.plusDays(2).atStartOfDay(zone).toOffsetDateTime());
             var starts = new ArrayList<VenueAvailability.Start>();
-            for (int day = 0; day < days; day++) {
-                var date = from.plusDays(day);
-                if (date.isAfter(lastDate) || date.isBefore(earliest.atZone(zone).toLocalDate())) {
+            for (var option : calendar.candidates(rules, sport.id(), from, to, zone)) {
+                var start = option.startsAt();
+                var date = start.toLocalDate();
+                if (date.isBefore(earliestDate) || date.isAfter(lastDate) || start.toInstant().isBefore(earliest)) {
                     continue;
                 }
-                for (var option : calendar.candidates(rules, sport.id(), date, zone)) {
-                    var start = option.startsAt();
-                    if (start.toInstant().isBefore(earliest)) {
-                        continue;
-                    }
-                    var durations = option.allowedDurationsMinutes().stream()
-                            .filter(minutes -> occupied.stream().noneMatch(interval ->
-                                    interval.overlaps(start, start.plusMinutes((long) minutes + rules.postBookingBufferMinutes()))))
-                            .toList();
-                    if (!durations.isEmpty()) {
-                        starts.add(new VenueAvailability.Start(start, durations));
-                    }
+                var durations = option.allowedDurationsMinutes().stream()
+                        .filter(minutes -> occupied.stream().noneMatch(interval ->
+                                interval.overlaps(start, start.plusMinutes((long) minutes + rules.postBookingBufferMinutes()))))
+                        .toList();
+                if (!durations.isEmpty()) {
+                    starts.add(new VenueAvailability.Start(start, durations));
                 }
             }
             if (!starts.isEmpty()) {

@@ -34,6 +34,8 @@ Lifecycle commands, physical blocks, attendance and time-zone corrections save a
 
 Claim the key and perform the command in a coordinated transaction. Concurrent attempts with the same key must converge on one stored result. Do not finalize transient infrastructure failures that are safe to retry. Malformed or unauthenticated requests are rejected before command execution and do not claim the key.
 
+The idempotency store owns access to the retry table. Its PostgreSQL claim uses `INSERT ... ON CONFLICT DO NOTHING` so a concurrent retry can wait for the other transaction and look up its result without aborting its own transaction. The store flushes pending JPA writes before checking expiry through JDBC. Replay reads a projection of the stored fingerprint and result columns, so it sees the current row after JDBC deletes or updates without loading a managed entity.
+
 ## Retention
 
 Retain records for a configurable 24-hour MVP window:

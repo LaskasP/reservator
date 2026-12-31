@@ -15,9 +15,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static com.skouna.reservator.reservation.BookingFixture.as;
+import static org.hamcrest.Matchers.contains;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -58,8 +62,19 @@ class OperationalBookingApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(id))
+                .andExpect(jsonPath("$.items[0].venueId").value(club.venueId().toString()))
+                .andExpect(jsonPath("$.items[0].resourceId").value(resource.toString()))
+                .andExpect(jsonPath("$.items[0].sportId").value(PADEL))
+                .andExpect(jsonPath("$.items[0].reservedForType").value("USER"))
+                .andExpect(jsonPath("$.items[0].reservedForId").value(fixture.user(customer).toString()))
                 .andExpect(jsonPath("$.items[0].status").value("HELD"))
                 .andExpect(jsonPath("$.items[0].createdByUserId").value(fixture.user(customer).toString()))
+                .andExpect(jsonPath("$.items[0].startsAt").value("2027-01-11T08:00:00+02:00"))
+                .andExpect(jsonPath("$.items[0].endsAt").value("2027-01-11T09:00:00+02:00"))
+                .andExpect(jsonPath("$.items[0].zoneId").value("Europe/Athens"))
+                .andExpect(jsonPath("$.items[0].attendance").value("UNRECORDED"))
+                .andExpect(jsonPath("$.items[0].holdExpiresAt").value("2027-01-04T05:40:00Z"))
+                .andExpect(jsonPath("$.items[0].approvalDeadline").isEmpty())
                 .andExpect(jsonPath("$.items[0].blockingEnd").doesNotExist())
                 .andExpect(jsonPath("$.totalElements").value(1));
     }
@@ -116,8 +131,14 @@ class OperationalBookingApiTest {
                 .andExpect(jsonPath("$.items.length()").value(2))
                 .andExpect(jsonPath("$.items[0].id").value(venueBlock.toString()))
                 .andExpect(jsonPath("$.items[0].scope").value("VENUE"))
+                .andExpect(jsonPath("$.items[0].venueId").value(club.venueId().toString()))
+                .andExpect(jsonPath("$.items[0].resourceId").isEmpty())
+                .andExpect(jsonPath("$.items[0].reason").value("Maintenance"))
+                .andExpect(jsonPath("$.items[0].startsAt").value("2027-01-11T05:00:00Z"))
+                .andExpect(jsonPath("$.items[0].endsAt").value("2027-01-11T05:30:00Z"))
                 .andExpect(jsonPath("$.items[1].id").value(resourceBlock.toString()))
                 .andExpect(jsonPath("$.items[1].scope").value("RESOURCE"))
+                .andExpect(jsonPath("$.items[1].resourceId").value(resource.toString()))
                 .andExpect(jsonPath("$.totalElements").value(2));
     }
 
@@ -128,9 +149,6 @@ class OperationalBookingApiTest {
         var other = fixture.club();
         var foreignResource = fixture.resource(other);
 
-        mvc.perform(get(RESERVATIONS, other.organizationId()).with(as(club.subject())))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
         for (var resourceId : new UUID[]{foreignResource, UUID.randomUUID()}) {
             mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject()))
                             .param("resourceId", resourceId.toString()))
@@ -138,9 +156,67 @@ class OperationalBookingApiTest {
                     .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
         }
 
-        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("size", "101"))
+        for (var path : List.of(RESERVATIONS, BLOCKS)) {
+            mvc.perform(get(path, club.organizationId()))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+            mvc.perform(get(path, other.organizationId()).with(as(club.subject())))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+        }
+
+        var foreignCustomer = "customer-" + UUID.randomUUID();
+        placeHold(foreignResource, foreignCustomer, "2027-01-11T08:00:00+02:00");
+        for (var filter : List.of("reservedForId", "createdByUserId")) {
+            mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject()))
+                            .param(filter, fixture.user(foreignCustomer).toString()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN invalid reservation filters WHEN staff requests a page THEN validation identifies the rejected parameter")
+    void identifiesInvalidFilters() throws Exception {
+        var club = fixture.club();
+        for (var invalid : Map.of("page", "-1", "size", "101", "sort", "id,asc",
+                "status", "UNKNOWN", "attendance", "UNKNOWN").entrySet()) {
+            mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject()))
+                            .param(invalid.getKey(), invalid.getValue()))
+                    .andExpect(status().isUnprocessableContent())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.errors[0].pointer").value("/" + invalid.getKey()));
+        }
+        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject()))
+                        .param("startFrom", "2027-01-11T06:00:00Z").param("startTo", "2027-01-11T06:00:00Z"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.errors[0].pointer").value("/size"));
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].pointer").value("/startTo"));
+    }
+
+    @Test
+    @DisplayName("GIVEN reservations with tied starts WHEN staff sorts in both directions THEN ties use ascending IDs and an empty page retains totals")
+    void keepsTiesStableAndTotalsOnEmptyPages() throws Exception {
+        var club = fixture.club();
+        var firstResource = fixture.resource(club);
+        var secondResource = fixture.resource(club);
+        var tied = Stream.of(
+                placeHold(firstResource, "customer-" + UUID.randomUUID(), "2027-01-11T08:00:00+02:00"),
+                placeHold(secondResource, "customer-" + UUID.randomUUID(), "2027-01-11T08:00:00+02:00"))
+                .sorted().toList();
+        var later = placeHold(firstResource, "customer-" + UUID.randomUUID(), "2027-01-18T08:00:00+02:00");
+
+        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("sort", "startsAt,asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].id").value(contains(tied.getFirst(), tied.getLast(), later)));
+        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("sort", "startsAt,desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].id").value(contains(later, tied.getFirst(), tied.getLast())));
+        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("page", "2").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2));
     }
 
     private UUID insertBlock(BookingFixture.Club club, UUID resource, String startsAt) {
@@ -188,17 +264,22 @@ class OperationalBookingApiTest {
         var deadline = OffsetDateTime.parse("2027-01-04T05:30:00Z");
         jdbc.sql("UPDATE reservation SET hold_expires_at = ? WHERE organization_id = ? AND id = ?")
                 .params(deadline, club.organizationId(), UUID.fromString(holdId)).update();
+        jdbc.sql("UPDATE reservation SET starts_at = ?, ends_at = ? WHERE organization_id = ? AND id = ?")
+                .params(deadline.minusHours(1), deadline, club.organizationId(), UUID.fromString(holdId)).update();
         jdbc.sql("""
                 UPDATE reservation SET status = 'PENDING_APPROVAL', approval_deadline = ?
                 WHERE organization_id = ? AND id = ?
                 """).params(deadline, club.organizationId(), UUID.fromString(approvalId)).update();
 
-        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("status", "EXPIRED"))
+        mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject()))
+                        .param("status", "EXPIRED").param("past", "true"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(holdId))
                 .andExpect(jsonPath("$.items[0].status").value("EXPIRED"));
         mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("status", "REJECTED"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(approvalId))
                 .andExpect(jsonPath("$.items[0].status").value("REJECTED"));
         mvc.perform(get(RESERVATIONS, club.organizationId()).with(as(club.subject())).param("status", "HELD"))

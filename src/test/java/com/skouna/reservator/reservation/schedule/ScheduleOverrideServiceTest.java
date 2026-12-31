@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DayOfWeek;
@@ -37,6 +38,45 @@ class ScheduleOverrideServiceTest {
 
     @Autowired
     private ScheduleOverrideService overrides;
+
+    @Test
+    @DisplayName("GIVEN a resource belonging to another organization WHEN its dated hours are replaced THEN storage rejects the scope")
+    void rejectsReplacingHoursAcrossOrganizations() {
+        var organization = fixture.club();
+        var otherOrganization = fixture.club();
+        var resource = fixture.resource(organization);
+
+        assertThatThrownBy(() -> overrides.replace(otherOrganization.organizationId(), resource, null, DATE, List.of()))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    @DisplayName("GIVEN split resource hours WHEN the same organization replaces them THEN a reused start keeps its new end and obsolete hours disappear")
+    void replacesSplitHoursWithOverlappingStartTimes() {
+        var organization = fixture.club();
+        var otherOrganization = fixture.club();
+        var resource = fixture.resource(organization);
+        var otherResource = fixture.resource(otherOrganization);
+        var overnight = new ScheduleOverrideService.Window(LocalTime.of(23, 0), LocalTime.of(1, 0), 1);
+        var morning = new ScheduleOverrideService.Window(LocalTime.of(8, 0), LocalTime.of(10, 0), 0);
+        var extendedMorning = new ScheduleOverrideService.Window(LocalTime.of(8, 0), LocalTime.of(11, 0), 0);
+        var obsolete = new ScheduleOverrideService.Window(LocalTime.of(15, 0), LocalTime.of(18, 0), 0);
+
+        var id = overrides.replace(organization.organizationId(), resource, null, DATE,
+                List.of(overnight, obsolete, morning));
+        var otherId = overrides.replace(otherOrganization.organizationId(), otherResource, null, DATE, List.of(obsolete));
+        assertThat(overrides.findWindows(organization.organizationId(), resource, null, DATE))
+                .containsExactly(morning, obsolete, overnight);
+
+        assertThat(overrides.replace(organization.organizationId(), resource, null, DATE,
+                List.of(overnight, extendedMorning))).isEqualTo(id);
+        assertThat(overrides.findWindows(organization.organizationId(), resource, null, DATE))
+                .containsExactly(extendedMorning, overnight);
+        assertThat(overrides.findId(otherOrganization.organizationId(), resource, null, DATE)).isEmpty();
+        assertThat(overrides.findId(otherOrganization.organizationId(), otherResource, null, DATE)).contains(otherId);
+        assertThat(overrides.findWindows(otherOrganization.organizationId(), otherResource, null, DATE))
+                .containsExactly(obsolete);
+    }
 
     @Test
     @DisplayName("GIVEN recurring hours WHEN a dated resource override is replaced THEN starts use only the last replacement")

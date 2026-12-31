@@ -30,6 +30,7 @@ For a quick handoff, start with the [project catch-up](project-catch-up.md). For
 - [ADR-0006: Use shared-schema multi-tenancy](adr/0006-use-shared-schema-multi-tenancy.md)
 - [ADR-0007: Resolve organization scope at customer entry points](adr/0007-resolve-customer-organization-scope.md)
 - [ADR-0008: Coordinate reservation writes by the rules they protect](adr/0008-coordinate-reservation-writes.md)
+- [ADR-0009: Use feature repositories with Spring Data JPA by default](adr/0009-use-feature-repositories.md)
 
 ## Documentation maintenance
 

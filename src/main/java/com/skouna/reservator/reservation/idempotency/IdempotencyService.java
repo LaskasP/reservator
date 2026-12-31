@@ -13,7 +13,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,16 +21,13 @@ import java.util.function.Supplier;
 @Service
 public class IdempotencyService {
 
-    private final IdempotencyRecordRepository repository;
-
-    private final IdempotencyClaimStore claimStore;
+    private final IdempotencyStore store;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final Duration retention;
 
     IdempotencyService(
-            IdempotencyRecordRepository repository,
-            IdempotencyClaimStore claimStore,
+            IdempotencyStore store,
             ObjectMapper objectMapper,
             Clock clock,
             @Value("${reservator.idempotency.retention:24h}") Duration retention) {
@@ -39,8 +35,7 @@ public class IdempotencyService {
             throw new IllegalArgumentException("Idempotency retention must be positive");
         }
         this.retention = retention;
-        this.repository = repository;
-        this.claimStore = claimStore;
+        this.store = store;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -69,34 +64,29 @@ public class IdempotencyService {
             CommandIdentity identity, String requestFingerprint, Class<T> resultType, Supplier<T> action) {
         var claimId = UUID.randomUUID();
         var now = clock.instant();
-        claimStore.expire(identity, now.minus(retention));
-        if (claimStore.claim(claimId, identity, requestFingerprint, now)) {
+        store.expire(identity, now.minus(retention));
+        if (store.claim(claimId, identity, requestFingerprint, now)) {
             var result = action.get();
-            claimStore.complete(claimId, identity.organizationId(), objectMapper.writeValueAsString(result));
+            store.complete(claimId, identity.organizationId(), objectMapper.writeValueAsString(result));
             return result;
         }
-        var record = findRecord(identity).orElseThrow();
-        requireMatchingFingerprint(record, requestFingerprint);
-        return objectMapper.readValue(record.getResultPayload(), resultType);
+        var storedResult = store.find(identity).orElseThrow();
+        requireMatchingFingerprint(storedResult.requestFingerprint(), requestFingerprint);
+        return objectMapper.readValue(storedResult.resultPayload(), resultType);
     }
 
     @Transactional
     public Optional<UUID> findResult(CommandIdentity identity, String requestFingerprint) {
-        claimStore.expire(identity, clock.instant().minus(retention));
-        return findRecord(identity)
+        store.expire(identity, clock.instant().minus(retention));
+        return store.find(identity)
                 .map(record -> {
-                    requireMatchingFingerprint(record, requestFingerprint);
-                    return record.getResultId();
+                    requireMatchingFingerprint(record.requestFingerprint(), requestFingerprint);
+                    return record.resultId();
                 });
     }
 
-    private Optional<IdempotencyRecordEntity> findRecord(CommandIdentity identity) {
-        return repository.findByActorUserIdAndOrganizationIdAndOperationAndIdempotencyKey(
-                identity.actorUserId(), identity.organizationId(), identity.operation(), identity.idempotencyKey());
-    }
-
-    private void requireMatchingFingerprint(IdempotencyRecordEntity record, String requestFingerprint) {
-        if (!record.getRequestFingerprint().equals(requestFingerprint)) {
+    private void requireMatchingFingerprint(String originalFingerprint, String requestFingerprint) {
+        if (!originalFingerprint.equals(requestFingerprint)) {
             throw new ConflictException(
                     ErrorCode.IDEMPOTENCY_KEY_REUSED,
                     "The idempotency key was already used with a different request.");
@@ -108,20 +98,13 @@ public class IdempotencyService {
             CommandIdentity identity,
             String requestFingerprint,
             UUID resultId) {
-        repository.save(new IdempotencyRecordEntity(
-                identity.actorUserId(),
-                identity.organizationId(),
-                identity.operation(),
-                identity.idempotencyKey(),
-                requestFingerprint,
-                resultId,
-                clock.instant()));
+        store.recordResult(identity, requestFingerprint, resultId, clock.instant());
     }
 
     @Scheduled(initialDelay = 60000, fixedDelay = 3600000)
     @Transactional
     public void cleanup() {
-        repository.deleteByCreatedAtLessThanEqual(clock.instant().minus(retention));
+        store.cleanup(clock.instant().minus(retention));
     }
 
     public record CommandIdentity(

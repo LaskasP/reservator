@@ -72,15 +72,4 @@ class IdempotencyRecordEntity {
         this.createdAt = createdAt;
     }
 
-    String getRequestFingerprint() {
-        return requestFingerprint;
-    }
-
-    String getResultPayload() {
-        return resultPayload;
-    }
-
-    UUID getResultId() {
-        return resultId;
-    }
 }

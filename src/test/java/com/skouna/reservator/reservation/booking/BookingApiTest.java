@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import java.time.Duration;
 import java.util.UUID;
 
 import static com.skouna.reservator.reservation.BookingFixture.as;
@@ -144,6 +145,31 @@ class BookingApiTest {
         command(path + "/reject", club.subject(), UUID.randomUUID(), "{\"reasonCode\":\"OTHER\"}")
                 .andExpect(status().isConflict());
         browse(club).andExpect(jsonPath("$.resources").isEmpty());
+    }
+
+    @Test
+    @DisplayName("GIVEN completion computes a deadline with sub-microsecond precision WHEN the result is read and replayed THEN both return the stored deadline")
+    void replaysApprovalDeadlineAtDatabasePrecision() throws Exception {
+        var club = fixture.club();
+        fixture.policy(club, "MANUAL_APPROVAL");
+        var owner = "customer-" + UUID.randomUUID();
+        var id = id(hold(owner, fixture.resource(club), UUID.randomUUID()).andExpect(status().isCreated()));
+        var path = "/api/v1/reservations/" + id;
+        var key = UUID.randomUUID();
+        var elapsed = Duration.ofNanos(1_234);
+        fixture.advance(elapsed);
+        try {
+            var deadline = "2027-01-04T06:00:00.000001Z";
+            command(path + "/complete", owner, key, "").andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("PENDING_APPROVAL"))
+                    .andExpect(jsonPath("$.approvalDeadline").value(deadline));
+            mvc.perform(get(path).with(as(owner))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.approvalDeadline").value(deadline));
+            command(path + "/complete", owner, key, "").andExpect(status().isOk())
+                    .andExpect(jsonPath("$.approvalDeadline").value(deadline));
+        } finally {
+            fixture.advance(elapsed.negated());
+        }
     }
 
     @Test

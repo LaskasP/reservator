@@ -1,8 +1,10 @@
 package com.skouna.reservator.reservation.booking;
 
-import lombok.RequiredArgsConstructor;
-import com.skouna.reservator.exception.ResourceNotFoundException;
 import com.skouna.reservator.exception.ErrorCode;
+import com.skouna.reservator.exception.ResourceNotFoundException;
+import jakarta.persistence.EntityManager;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -15,10 +17,19 @@ import java.util.UUID;
 @Repository
 @RequiredArgsConstructor
 class ReservationRepository {
+
+    private static final String ACTIVE = """
+            (status = 'CONFIRMED' OR (status = 'HELD' AND hold_expires_at > :now)
+            OR (status = 'PENDING_APPROVAL' AND approval_deadline > :now))
+            """;
+
     private final JdbcClient jdbc;
     private final JdbcTemplate template;
+    private final EntityManager entities;
+    private final ReservationStateRepository states;
 
     void lockCustomer(UUID organizationId, UUID customer) {
+        // A missing guard cannot be locked. Install it without aborting a competing PostgreSQL transaction.
         var postgres = template.execute((ConnectionCallback<Boolean>) connection ->
                 "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName()));
         var insert = Boolean.TRUE.equals(postgres)
@@ -37,73 +48,85 @@ class ReservationRepository {
                 """).params(organizationId, customer.toString(), now).query(Boolean.class).single();
     }
 
-    static final String ACTIVE = """
-            (status = 'CONFIRMED' OR (status = 'HELD' AND hold_expires_at > :now)
-            OR (status = 'PENDING_APPROVAL' AND approval_deadline > :now))
-            """;
-
     record Due(UUID organizationId, UUID id) {}
 
     List<Due> overdue(OffsetDateTime now) {
-        return jdbc.sql("""
-                SELECT organization_id, id FROM reservation
-                WHERE (status = 'HELD' AND hold_expires_at <= ?)
-                   OR (status = 'PENDING_APPROVAL' AND approval_deadline <= ?)
-                ORDER BY id LIMIT 100
-                """).params(now, now).query(Due.class).list();
+        return states.findOverdue(now, PageRequest.of(0, 100));
     }
 
-    Reservation updateAttendance(Reservation current, String outcome) {
-        jdbc.sql("UPDATE reservation SET attendance = ? WHERE organization_id = ? AND id = ?")
-                .params(outcome, current.organizationId(), current.id()).update();
-        return get(current.organizationId(), current.id());
+    Reservation updateAttendance(LockedReservation locked, String outcome) {
+        var entity = locked.entity;
+        entity.recordAttendance(outcome);
+        entities.flush();
+        return entity.snapshot();
+    }
+
+    record Scope(UUID id, UUID organizationId, UUID venueId, UUID resourceId) {}
+
+    static final class LockedReservation {
+
+        private final ReservationEntity entity;
+
+        private LockedReservation(ReservationEntity entity) {
+            this.entity = entity;
+        }
+
+        Reservation snapshot() {
+            return entity.snapshot();
+        }
+    }
+
+    Scope ownedScope(UUID id, UUID customer) {
+        return states.findOwnedScope(id, customer.toString()).orElseThrow(this::missing);
+    }
+
+    Scope scope(UUID organizationId, UUID id) {
+        return states.findScope(organizationId, id).orElseThrow(this::missing);
     }
 
     Reservation owned(UUID id, UUID customer) {
-        return jdbc.sql("SELECT * FROM reservation WHERE id = ? AND reserved_for_type = 'USER' AND reserved_for_id = ?")
-                .params(id, customer.toString()).query(Reservation.class).optional().orElseThrow(this::missing);
+        return states.findOwnedSnapshot(id, customer.toString()).orElseThrow(this::missing);
     }
 
-    Reservation get(UUID organizationId, UUID id) {
-        return jdbc.sql("SELECT * FROM reservation WHERE organization_id = ? AND id = ?")
-                .params(organizationId, id).query(Reservation.class).optional().orElseThrow(this::missing);
+    LockedReservation getUnderResourceLock(UUID organizationId, UUID id) {
+        // Only insert and this post-lock path put reservation state in the persistence context.
+        // Scope and customer reads are projections, so they cannot cache state before a resource lock.
+        return new LockedReservation(states.findByOrganizationIdAndId(organizationId, id).orElseThrow(this::missing));
     }
 
     private ResourceNotFoundException missing() {
         return new ResourceNotFoundException(ErrorCode.RESOURCE_NOT_FOUND, "Reservation not found.");
     }
 
-    Reservation transition(Reservation r, String status, OffsetDateTime deadline, String reason, String note,
+    Reservation transition(LockedReservation locked, String status, OffsetDateTime deadline, String reason, String note,
                            UUID actor, OffsetDateTime now, String correlation) {
-        jdbc.sql("UPDATE reservation SET status = ?, approval_deadline = ? WHERE organization_id = ? AND id = ?")
-                .params(status, deadline, r.organizationId(), r.id()).update();
-        history(r, r.status(), status, reason, note, actor, now, correlation);
-        return get(r.organizationId(), r.id());
+        var before = locked.snapshot();
+        locked.entity.transition(status, deadline);
+        history(before, before.status(), status, reason, note, actor, now, correlation);
+        // Retry snapshots must carry database timestamp precision, including a newly computed approval deadline.
+        entities.detach(locked.entity);
+        return states.findSnapshot(before.organizationId(), before.id()).orElseThrow(this::missing);
     }
 
     void insert(Reservation r, OffsetDateTime now, String correlation) {
-        jdbc.sql("""
-                INSERT INTO reservation (id, organization_id, venue_id, resource_id, sport_id,
-                    reserved_for_type, reserved_for_id, created_by_user_id, starts_at, ends_at, blocking_end,
-                    zone_id, status, confirmation_mode, hold_expires_at, cancellation_deadline,
-                    approval_timeout_minutes, approval_deadline, attendance)
-                VALUES (:id, :organizationId, :venueId, :resourceId, :sportId, :reservedForType, :reservedForId,
-                    :createdByUserId, :startsAt, :endsAt, :blockingEnd, :zoneId, :status, :confirmationMode,
-                    :holdExpiresAt, :cancellationDeadline, :approvalTimeoutMinutes, :approvalDeadline, :attendance)
-                """).paramSource(r).update();
+        var entity = new ReservationEntity(r);
+        // The booking already assigned its ID. Persist the known-new row explicitly without a merge lookup.
+        entities.persist(entity);
+        // The history FK needs the reservation row even without a mapped association.
+        entities.flush();
         history(r, null, r.status(), null, null, r.createdByUserId(), now, correlation);
+        entities.detach(entity);
     }
 
     private void history(Reservation r, String before, String after, String reason, String note,
                          UUID actor, OffsetDateTime now, String correlation) {
-        jdbc.sql("""
-                INSERT INTO reservation_transition (id, organization_id, reservation_id, from_status,
-                    to_status, reason_code, note, changed_by, changed_at, correlation_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """).params(UUID.randomUUID(), r.organizationId(), r.id(), before, after, reason,
-                        note, actor, now, correlation).update();
+        entities.persist(new ReservationTransitionEntity(r, before, after, reason, note, actor, now, correlation));
+        // JDBC occupancy and history readers can run later in the same transaction.
+        entities.flush();
     }
 
+    // Keep occupancy on the database range predicate. It applies effective deadlines and buffers
+    // across sports with the service's decision time.
     List<Reservation> active(UUID organizationId, UUID resourceId, OffsetDateTime now,
                              OffsetDateTime start, OffsetDateTime end) {
         return jdbc.sql("""
@@ -126,6 +149,7 @@ class ReservationRepository {
     }
 
     void block(UUID id, UUID org, UUID venue, UUID resource, BlockService.Request request) {
+        // Store the block in one statement alongside the interval queries that consume it in this repository.
         jdbc.sql("""
                 INSERT INTO booking_block (id, organization_id, venue_id, resource_id, starts_at, ends_at, reason)
                 VALUES (?, ?, ?, ?, ?, ?, ?)

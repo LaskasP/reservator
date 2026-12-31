@@ -17,6 +17,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
@@ -46,7 +47,11 @@ public class BookingFixture {
     @Autowired TestClock time;
 
     public void advance(long minutes) {
-        time.now = time.now.plusSeconds(minutes * 60);
+        advance(Duration.ofMinutes(minutes));
+    }
+
+    public void advance(Duration elapsed) {
+        time.now = time.now.plus(elapsed);
     }
 
     static class TestClock extends Clock {

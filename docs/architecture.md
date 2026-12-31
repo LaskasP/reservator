@@ -85,9 +85,9 @@ Resource setup follows the same division of responsibilities. Catalog owns the r
 
 ## Data, tenancy, and verification
 
-- **Persistence.** Spring Data JPA handles catalog and setup data. Spring JDBC handles explicit occupancy, booking history, override and retry queries in the same transaction. Liquibase applies formatted SQL changesets from `src/main/resources/db/changelog/` through the master changelog.
+- **Persistence.** Services own transactions. Package-private feature repositories own database access. Use Spring Data JPA for ordinary aggregate persistence and keep specialized SQL for operations such as atomic retry claims, occupancy queries and operational projections. [Persistence decision](adr/0009-use-feature-repositories.md) applies to both approaches. Liquibase applies formatted SQL changesets from `src/main/resources/db/changelog/` through the master changelog.
 - **Tenant isolation.** Organization-scoped admin lookups use the organization ID and authenticated membership. An inaccessible organization or entity returns `404 RESOURCE_NOT_FOUND`. Composite foreign keys protect relationships such as resource-to-venue and schedule assignments across the shared schema. [Shared-schema tenancy decision](adr/0006-use-shared-schema-multi-tenancy.md)
-- **Tests.** H2 runs the fast behavior tests. PostgreSQL Testcontainers exercises migrations, tenant constraints, retry claims, customer and resource locks, expiry, direct booking, blocks and overrides. `ModuleBoundaryTest` checks dependency direction and package-private persistence types.
+- **Tests.** H2 runs the fast behavior tests. PostgreSQL Testcontainers exercises migrations, tenant constraints, retry claims, customer and resource locks, expiry, direct booking, blocks and overrides. `ModuleBoundaryTest` checks compiled dependency direction, package-private persistence types and direct database access. During code review, check SQL strings and text blocks to confirm the owning repository or store contains them.
 
 ## Customer booking path
 
@@ -110,6 +110,12 @@ Store a hold as a reservation in state `HELD`. Completing it changes the same re
 | Completion races with expiry | Check the current state and deadline under the resource lock and append history in the same transaction. |
 
 The [resource lock decision](adr/0005-use-resource-row-locks.md) and [write protocol](adr/0008-coordinate-reservation-writes.md) define the transaction order. The existing organization lock serves setup commands. Booking commands use narrower locks.
+
+The booking repository uses Spring Data projections to resolve scope without managing reservation state. It loads a managed entity after the resource lock and writes changes with JPA dirty checking. The feature assigns reservation and transition IDs before insertion, so the repository uses JPA persist for these known-new rows. It flushes reservations before inserting history to satisfy the foreign key. State and history are flushed before dependent JDBC reads. Lifecycle responses use a scoped reread to capture the stored timestamp precision for replay.
+
+The customer guard uses SQL to create and lock the guard row safely under concurrent first requests. Occupancy SQL applies time and buffer predicates across sports. Block writes append the row consumed by the booking repository's interval queries. The operational read repository uses SQL to apply effective status consistently to filters, counts and pages.
+
+On PostgreSQL 17, the first hold used 21 SQL statements and automatic completion used 9, both before and after the reservation persistence migration. These totals count SELECT, INSERT, UPDATE and DELETE calls from the booking service entry points with the same configured resource and schedule range implementation.
 
 ## Infrastructure limits for the MVP
 

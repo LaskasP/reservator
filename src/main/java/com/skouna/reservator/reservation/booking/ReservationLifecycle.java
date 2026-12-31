@@ -33,7 +33,7 @@ public class ReservationLifecycle {
     public ReservationView decide(UUID org, UUID actor, UUID id, UUID key, String correlation,
                                   String target, DecisionReason reason) {
         organizations.requireStaff(org, actor);
-        var reservation = repository.get(org, id);
+        var reservation = repository.scope(org, id);
         if (!"CONFIRMED".equals(target)) {
             if (reason == null) {
                 throw invalid(ErrorCode.VALIDATION_FAILED, "/reasonCode", "A reason is required.");
@@ -45,7 +45,8 @@ public class ReservationLifecycle {
         var note = reason == null ? null : reason.note();
         var fingerprint = IdempotencyService.fingerprint(id.toString(), code, note);
         return retries.execute(identity, fingerprint, ReservationView.class, () -> {
-            var current = lock(reservation);
+            var locked = lock(reservation);
+            var current = locked.snapshot();
             var now = clock.instant().atOffset(ZoneOffset.UTC);
             boolean allowed = switch (target) {
                 case "CANCELLED" -> Set.of("HELD", "PENDING_APPROVAL", "CONFIRMED").contains(current.status());
@@ -56,7 +57,7 @@ public class ReservationLifecycle {
                 throw invalidState();
             }
             var trace = correlationId(correlation);
-            var outcome = repository.transition(current, target, current.approvalDeadline(),
+            var outcome = repository.transition(locked, target, current.approvalDeadline(),
                     code, note, actor, now, trace);
             audit.record(new AuditService.RecordAuditCommand(actor, org, "RESERVATION_" + target,
                     "RESERVATION", id, trace, "before=" + current.status() + ";after=" + target
@@ -76,10 +77,11 @@ public class ReservationLifecycle {
     }
 
     private ReservationView customerCommand(UUID actor, UUID id, UUID key, String correlation, String operation) {
-        var owned = repository.owned(id, actor);
+        var owned = repository.ownedScope(id, actor);
         var identity = new IdempotencyService.CommandIdentity(actor, owned.organizationId(), operation, key);
         return retries.execute(identity, IdempotencyService.fingerprint(id.toString()), ReservationView.class, () -> {
-            var current = lock(owned);
+            var locked = lock(owned);
+            var current = locked.snapshot();
             var now = clock.instant().atOffset(ZoneOffset.UTC);
             if ("EXPIRED".equals(current.status()) || ("HELD".equals(current.status()) && expired(current, now))) {
                 throw new ConflictException(ErrorCode.HOLD_EXPIRED, "The hold has expired.");
@@ -94,7 +96,7 @@ public class ReservationLifecycle {
                 if (!current.cancellationDeadline().isAfter(now)) {
                     throw invalid(ErrorCode.CANCELLATION_WINDOW_CLOSED, "/id", "The cancellation deadline has passed.");
                 }
-                return repository.transition(current, "CANCELLED", current.approvalDeadline(),
+                return repository.transition(locked, "CANCELLED", current.approvalDeadline(),
                         null, null, actor, now, correlationId(correlation)).view();
             }
             if (!"HELD".equals(current.status())) {
@@ -107,10 +109,10 @@ public class ReservationLifecycle {
                 if (!deadline.isAfter(now)) {
                     throw invalidState();
                 }
-                return repository.transition(current, "PENDING_APPROVAL", deadline,
+                return repository.transition(locked, "PENDING_APPROVAL", deadline,
                         null, null, actor, now, correlationId(correlation)).view();
             }
-            return repository.transition(current, "CONFIRMED", null,
+            return repository.transition(locked, "CONFIRMED", null,
                     null, null, actor, now, correlationId(correlation)).view();
         });
     }
@@ -126,7 +128,7 @@ public class ReservationLifecycle {
 
     @Transactional
     public void expire(UUID organizationId, UUID id) {
-        expireLocked(lock(repository.get(organizationId, id)));
+        expireLocked(lock(repository.scope(organizationId, id)));
     }
 
     private boolean expired(Reservation r, OffsetDateTime now) {
@@ -134,19 +136,20 @@ public class ReservationLifecycle {
                 || "PENDING_APPROVAL".equals(r.status()) && !r.approvalDeadline().isAfter(now);
     }
 
-    private Reservation expireLocked(Reservation current) {
+    private void expireLocked(ReservationRepository.LockedReservation locked) {
+        var current = locked.snapshot();
         var now = clock.instant().atOffset(ZoneOffset.UTC);
         if (!expired(current, now)) {
-            return current;
+            return;
         }
         var hold = "HELD".equals(current.status());
-        return repository.transition(current, hold ? "EXPIRED" : "REJECTED", current.approvalDeadline(),
+        repository.transition(locked, hold ? "EXPIRED" : "REJECTED", current.approvalDeadline(),
                 hold ? "HOLD_EXPIRED" : "APPROVAL_TIMEOUT", null, null, now, correlationId(null));
     }
 
-    private Reservation lock(Reservation reservation) {
+    private ReservationRepository.LockedReservation lock(ReservationRepository.Scope reservation) {
         resources.lock(reservation.organizationId(), reservation.venueId(), reservation.resourceId());
-        return repository.get(reservation.organizationId(), reservation.id());
+        return repository.getUnderResourceLock(reservation.organizationId(), reservation.id());
     }
 
     private ConflictException invalidState() {

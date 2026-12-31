@@ -4,6 +4,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.skouna.reservator.catalog.organization.OrganizationService;
 import com.skouna.reservator.identity.user.IdentityService;
 import com.skouna.reservator.reservation.BookingFixture;
+import com.skouna.reservator.reservation.audit.AuditService;
 import com.skouna.reservator.reservation.booking.BookingCommand;
 import com.skouna.reservator.reservation.booking.BlockService;
 import com.skouna.reservator.reservation.booking.DirectBooking;
@@ -11,6 +12,8 @@ import com.skouna.reservator.reservation.booking.OverrideService;
 import com.skouna.reservator.reservation.booking.ReservationLifecycle;
 import com.skouna.reservator.reservation.booking.ReservationService;
 import com.skouna.reservator.exception.ConflictException;
+import com.skouna.reservator.exception.ErrorCode;
+import com.skouna.reservator.reservation.resource.ResourceSportConfigurationService;
 import org.springframework.context.annotation.Import;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,13 +29,18 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -64,16 +72,31 @@ class PostgreSqlMigrationTest {
 
     @Autowired BookingFixture fixture;
     @Autowired ReservationService bookings;
+    @Autowired AuditService audit;
+    @Autowired ResourceSportConfigurationService configurations;
 
     @Test
-    @DisplayName("GIVEN two concurrent customers WHEN holding the same resource THEN exactly one transaction wins")
+    @DisplayName("GIVEN two concurrent customers WHEN holding the same resource for different sports THEN exactly one reservation and history entry commit")
     void serializesOverlaps() throws Exception {
-        var option = option(fixture.resource(fixture.club()));
+        var club = fixture.club();
+        var resource = fixture.resource(club);
+        var option = option(resource);
+        var tennis = UUID.randomUUID();
+        var code = "tennis-" + tennis;
+        jdbcClient.sql("INSERT INTO sport (id, code, display_name, active) VALUES (?, ?, 'Tennis', true)")
+                .params(tennis, code).update();
+        configurations.configure(new ResourceSportConfigurationService.ConfigureResourceSportCommand(
+                club.organizationId(), club.venueId(), resource, code, club.adminId(), "setup", List.of(60), 30, 15));
+        var otherSport = new BookingCommand(resource, tennis, option.startsAt(), option.durationMinutes());
         var first = fixture.user("first");
         var second = fixture.user("second");
         assertThat(race(() -> claim(first, option, UUID.randomUUID()),
-                () -> claim(second, option, UUID.randomUUID())))
+                () -> claim(second, otherSport, UUID.randomUUID())))
                 .containsExactlyInAnyOrder("HELD", "SLOT_UNAVAILABLE");
+        var ids = jdbcClient.sql("SELECT id FROM reservation WHERE organization_id = ? AND resource_id = ?")
+                .params(club.organizationId(), resource).query(UUID.class).list();
+        assertThat(ids).hasSize(1);
+        assertThat(history(ids.getFirst())).containsExactly("HELD");
     }
 
     @Test
@@ -97,6 +120,7 @@ class PostgreSqlMigrationTest {
         var results = race(() -> bookings.hold(actor, key, null, option).id(),
                 () -> bookings.hold(actor, key, null, option).id());
         assertThat(results).hasSize(2).containsOnly(results.getFirst());
+        assertThat(history(results.getFirst())).containsExactly("HELD");
     }
 
     private BookingCommand option(UUID resourceId) {
@@ -283,6 +307,82 @@ class PostgreSqlMigrationTest {
     @Autowired ReservationLifecycle lifecycle;
     @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
     @Autowired com.skouna.reservator.catalog.resource.BookableResourceService resources;
+
+    @Test
+    @DisplayName("GIVEN a direct booking writes its outcome WHEN the transaction fails THEN state history audit and retry outcome roll back together")
+    void rollsBackReservationHistoryAuditAndRetry() {
+        var club = fixture.club();
+        var option = option(fixture.resource(club));
+        var key = UUID.randomUUID();
+        var request = new DirectBooking("GUEST", "guest-rollback", option);
+        var attempted = new AtomicReference<UUID>();
+
+        assertThatThrownBy(() -> transactions.executeWithoutResult(tx -> {
+            var result = bookings.direct(club.organizationId(), club.adminId(), key, "rollback", request);
+            attempted.set(result.id());
+            assertThat(history(result.id())).containsExactly("CONFIRMED");
+            assertThat(audit.findLatest(club.organizationId(), "RESERVATION", result.id()))
+                    .hasValueSatisfying(entry -> assertThat(entry.action()).isEqualTo("DIRECT_BOOKING"));
+            assertThat(jdbcClient.sql("SELECT result_payload FROM idempotency_record WHERE idempotency_key = ?")
+                    .param(key).query(String.class).single()).contains(result.id().toString());
+            throw new IllegalStateException("trigger transaction rollback");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("trigger transaction rollback");
+
+        assertThat(jdbcClient.sql("SELECT id FROM reservation WHERE id = ?").param(attempted.get())
+                .query(UUID.class).optional()).isEmpty();
+        assertThat(history(attempted.get())).isEmpty();
+        assertThat(audit.findLatest(club.organizationId(), "RESERVATION", attempted.get())).isEmpty();
+        assertThat(jdbcClient.sql("SELECT id FROM idempotency_record WHERE idempotency_key = ?")
+                .param(key).query(UUID.class).optional()).isEmpty();
+
+        var retried = bookings.direct(club.organizationId(), club.adminId(), key, "retry", request);
+        assertThat(retried.id()).isNotEqualTo(attempted.get());
+        assertThat(retried.reservedForType()).isEqualTo("GUEST");
+        assertThat(retried.reservedForId()).isEqualTo("guest-rollback");
+        assertThat(history(retried.id())).containsExactly("CONFIRMED");
+        assertThat(bookings.direct(club.organizationId(), club.adminId(), key, "replay", request)).isEqualTo(retried);
+    }
+
+    @Test
+    @DisplayName("GIVEN a completion holds the resource lock WHEN another completion waits THEN it sees the committed confirmation and adds no history")
+    void waitingCompletionReadsCommittedState() throws Exception {
+        var club = fixture.club();
+        var actor = fixture.user("waiting-customer");
+        var reservation = bookings.hold(actor, UUID.randomUUID(), null, option(fixture.resource(club)));
+        var waitingPid = new CompletableFuture<Integer>();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var waiting = transactions.execute(tx -> {
+                assertThat(lifecycle.complete(actor, reservation.id(), UUID.randomUUID(), null).status())
+                        .isEqualTo("CONFIRMED");
+                var completion = executor.submit(() -> transactions.execute(waiter -> {
+                    waitingPid.complete(jdbcClient.sql("SELECT pg_backend_pid()").query(Integer.class).single());
+                    return lifecycle.complete(actor, reservation.id(), UUID.randomUUID(), null);
+                }));
+                assertThat(waitingOnLock(waitingPid.orTimeout(10, TimeUnit.SECONDS).join())).isTrue();
+                return completion;
+            });
+            assertThatThrownBy(() -> waiting.get(10, TimeUnit.SECONDS)).cause()
+                    .isInstanceOfSatisfying(ConflictException.class,
+                            failure -> assertThat(failure.getErrorCode()).isEqualTo(ErrorCode.INVALID_RESERVATION_STATE));
+        }
+        assertThat(history(reservation.id())).containsExactlyInAnyOrder("HELD", "CONFIRMED");
+    }
+
+    private List<String> history(UUID reservationId) {
+        return jdbcClient.sql("SELECT to_status FROM reservation_transition WHERE reservation_id = ?")
+                .param(reservationId).query(String.class).list();
+    }
+
+    private boolean waitingOnLock(int pid) {
+        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (jdbcClient.sql("SELECT cardinality(pg_blocking_pids(?)) > 0").param(pid).query(Boolean.class).single()) {
+                return true;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(25_000_000);
+        }
+        return false;
+    }
 
     @Test
     @DisplayName("GIVEN a hold at expiry WHEN cleanup races completion THEN only the expiry transition is appended")

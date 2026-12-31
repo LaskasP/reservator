@@ -5,6 +5,7 @@ import com.skouna.reservator.reservation.schedule.ResourceScheduleService;
 import com.skouna.reservator.reservation.schedule.ScheduleTemplateService;
 import com.skouna.reservator.reservation.schedule.WeeklyAvailability;
 import com.skouna.reservator.reservation.schedule.ScheduleOverrideService;
+import com.skouna.reservator.reservation.schedule.ScheduleOverrideService.AvailabilityParameters;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -24,7 +25,12 @@ public class BookingCalendar {
 
     public List<WeeklyAvailability.Start> candidates(ResourceSportConfigurationResult rules,
                                                       UUID sport, LocalDate date, ZoneId zone) {
-        return starts(rules, sport, date, zone, rules.startIntervalMinutes(),
+        return candidates(rules, sport, date, date, zone);
+    }
+
+    public List<WeeklyAvailability.Start> candidates(ResourceSportConfigurationResult rules,
+                                                     UUID sport, LocalDate from, LocalDate to, ZoneId zone) {
+        return starts(rules, sport, from, to, zone, rules.startIntervalMinutes(),
                 rules.allowedDurationsMinutes(), rules.postBookingBufferMinutes());
     }
 
@@ -32,18 +38,18 @@ public class BookingCalendar {
         var date = reservation.startsAt().atZoneSameInstant(zone).toLocalDate();
         int minutes = Math.toIntExact(java.time.Duration.between(reservation.startsAt(), reservation.blockingEnd()).toMinutes());
         // Check the original occupied interval, independent of later changes to duration and grid.
-        return starts(rules, reservation.sportId(), date, zone, 1, List.of(minutes), 0).stream()
+        return starts(rules, reservation.sportId(), date, date, zone, 1, List.of(minutes), 0).stream()
                 .anyMatch(start -> start.startsAt().isEqual(reservation.startsAt()));
     }
 
     private List<WeeklyAvailability.Start> starts(ResourceSportConfigurationResult rules,
-                                                 UUID sport, LocalDate date, ZoneId zone,
+                                                 UUID sport, LocalDate from, LocalDate to, ZoneId zone,
                                                  int interval, List<Integer> durations, int buffer) {
         var windows = schedules.windows(rules.organizationId(), rules.resourceId());
         List<ScheduleTemplateService.WeeklyWindowResult> restrictions = rules.scheduleTemplateId() == null
                 ? List.of() : templates.get(rules.organizationId(), rules.scheduleTemplateId()).windows();
-        return overrides.starts(rules.organizationId(), rules.resourceId(), sport, date, zone,
-                windows, restrictions, interval, durations, buffer);
+        return overrides.starts(rules.organizationId(), rules.resourceId(), sport, from, to,
+                new AvailabilityParameters(zone, windows, restrictions, interval, durations, buffer));
     }
 
     public boolean hasFutureActivity(UUID organizationId, UUID venueId, OffsetDateTime now) {

@@ -55,6 +55,7 @@ The [architecture guide](architecture.md) is the code map for contributors onboa
 | [ADR-0006: Shared-schema tenancy](adr/0006-use-shared-schema-multi-tenancy.md) | Authorization, repository, migration, and operations implementers. | Explains tenant isolation, organization scoping, and composite foreign keys. | Keep permanently; supersede if schemas or databases become tenant-specific. |
 | [ADR-0007: Customer scope](adr/0007-resolve-customer-organization-scope.md) | Customer query and command implementers. | Defines how flat customer URLs establish tenant scope. | Keep permanently. Supersede if the scope resolution model changes. |
 | [ADR-0008: Reservation writes](adr/0008-coordinate-reservation-writes.md) | Booking, scheduling, and block implementers. | Defines lock order across retry keys, customer limits, venues and resources. | Keep permanently. Supersede if concurrency rules change. |
+| [ADR-0009: Feature repositories](adr/0009-use-feature-repositories.md) | Feature and persistence implementers. | Defines repository boundaries, the JPA default and when explicit SQL is justified. | Keep permanently. Supersede if persistence policy changes. |
 
 ## Domain behavior contracts
 
